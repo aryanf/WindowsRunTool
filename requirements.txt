@@ -26,4 +26,3 @@ msgraph-core
 msal
 Pillow
 cryptography
-truststore

@@ -4,7 +4,7 @@ notes server (Family Vault notes API, see its NOTES.md for the API and formats).
 
 - i and l are plain. ii is encrypted on this laptop before upload (AES-256-GCM,
   file names hidden too); the server never sees its content. Only devices that
-  hold the ii key can read it. The work laptop has no ii key and no ii access.
+  hold the ii key can read it; devices without it do not get ii at all.
 - Server URL, device token and ii key are stored in %LOCALAPPDATA%/wrt-sync/config.json,
   token and key protected with Windows DPAPI (only this Windows user can read them).
 - Per folder, the state of the last sync is kept in state-<col>.json; a three-way
@@ -28,14 +28,6 @@ import sys
 import time
 
 import requests
-
-# Use the Windows certificate store (like browsers do), so HTTPS also works behind a
-# company proxy that re-signs traffic with its own root certificate.
-try:
-    import truststore
-    truststore.inject_into_ssl()
-except ImportError:
-    pass
 
 PYTHON_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'wrt-sync')
@@ -531,10 +523,7 @@ def sync_all(force=False, quiet=False):
     if not cfg:
         raise SyncError('Not set up yet. Run: p sync setup')
     server = Server(cfg['url'], get_token(cfg))
-    try:
-        me = server.me()
-    except requests.exceptions.SSLError as e:
-        raise SyncError(f'HTTPS certificate not trusted ({e.__class__.__name__}). On a company network: pip install truststore')
+    me = server.me()
     key = get_key(cfg)
     total = {'up': 0, 'down': 0, 'deleted_remote': 0, 'deleted_local': 0, 'conflicts': 0, 'errors': 0}
     conflicts, skipped = [], []
