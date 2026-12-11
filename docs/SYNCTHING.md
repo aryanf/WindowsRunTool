@@ -19,16 +19,35 @@ Some command folders hold private data (personal info, work notes, credentials h
 4. For each folder above, accept the share from another device (or add it with the same folder ID) and point it at the matching path in the clone, e.g. `C:\code\WindowsRunTool\python\i` (or `/mnt/c/code/WindowsRunTool/python/i` in WSL).
 5. Use folder type **Send & Receive**.
 
-## Laptops that cannot run Syncthing: `p sync`
+## Notes sync: `p sync`
 
-On a machine where Syncthing is not allowed (e.g. a managed work laptop), `p sync` does a two-way sync of `python/i`, `python/l` and `python/cp` with a hub instead. The hub is an always-on laptop that already has the folders through Syncthing and serves them over HTTPS (WebDAV) with `rclone serve webdav`, behind a password. `python/ii` is personal and is not synced this way.
+`p sync` keeps `python/i`, `python/l` and `python/ii` in sync with a notes server (an HTTPS API run by the owner; it replaces Syncthing for these folders). The logic is in `python/notes_sync.py`.
 
-1. Put `rclone.exe` (https://rclone.org/downloads/, Windows amd64 zip) in `portable_open_source_apps/rclone/` (git-ignored), or have `rclone` on PATH.
-2. `p sync setup`: enter the hub URL, user and password. They are stored only in the local rclone config (`%APPDATA%\rclone\rclone.conf`, remote `wrtsync`, password obscured), never in this repo. Setup then does a first full merge (newer file wins, nothing is deleted).
-3. `p sync` whenever you want to sync. If the same file changed on both sides, the newer wins and the other is kept as `<name>.conflictN`.
-4. `p sync resync` does a full merge again if a normal run keeps failing.
+- `i` and `l` are stored on the server as they are.
+- `ii` is **encrypted on the laptop** before upload (AES-256-GCM; file names are hidden too). Only devices that hold the `ii` key can read it; the server, its backups and the network only see encrypted data. Devices without the key (e.g. a work laptop) do not get `ii` at all.
+- Each device has its own token from the server owner, allowed to use only some folders. Token and `ii` key are kept in `%LOCALAPPDATA%\wrt-sync\config.json`, protected with Windows DPAPI (only this Windows user can read them). Nothing of this is in the repo.
 
-The folder list is `FOLDERS` in `python/p/sync.py` and must match what the hub serves. The hub setup itself (server script, tunnel, HTTPS proxy) is kept outside this repo.
+Commands:
+
+| Command | Does |
+|---|---|
+| `p sync setup` | server URL + device token (+ `ii` key if allowed), first sync, then optional automatic sync |
+| `p sync` | sync now |
+| `p sync status` | last run, automatic sync on/off |
+| `p sync key` | add the `ii` key (recovery phrase), or show it to set up another device |
+| `p sync auto` | automatic sync every 5 minutes (scheduled task `WRT-NotesSync`) on/off |
+| `p sync force` | sync although many files are missing locally (they are deleted everywhere) |
+
+How it behaves:
+
+- Two-way, per file. If the same file changed on two devices, the server's copy keeps the name and this laptop's copy is kept next to it as `<name>.conflict-<device>-<time><ext>` (on every device). Compare, keep one, delete the other.
+- An edit wins over a delete on another device.
+- Safety stop: if more than half of a folder's files (and at least 10) are missing locally, nothing is deleted and the run stops; `p sync force` if it was intended.
+- `ii` key check: a device whose key does not match the other devices' key stops before uploading anything.
+- `__pycache__` and Syncthing's own files (`.stfolder`, `.stversions`, ...) are not synced.
+- Needs the `cryptography` package (in `requirements.txt`).
+
+The `ii` key is 32 random bytes; its recovery phrase is shown once when it is created (`p sync key`, "create a new key", on the first device only). Keep the phrase in a password manager: without it, `ii` cannot be read if all devices are lost.
 
 ## `python/p` is not synced
 

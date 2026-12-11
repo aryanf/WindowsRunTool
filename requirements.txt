@@ -25,3 +25,4 @@ O365
 msgraph-core
 msal
 Pillow
+cryptography
