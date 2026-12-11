@@ -62,7 +62,10 @@ the ii key if this device may use ii, then the first sync and automatic sync.
     try:
         url = input(f'Server URL [{ns.DEFAULT_URL}]: ').strip() or ns.DEFAULT_URL
         token = getpass.getpass('Device token (fvn_..., input hidden): ').strip()
-        me = ns.Server(url, token).me()
+        try:
+            me = ns.Server(url, token).me()
+        except ns.requests.exceptions.SSLError:
+            raise ns.SyncError('HTTPS certificate not trusted. On a company network run: pip install truststore  (then try again)')
         cols = {c['name']: c['encrypted'] for c in me['collections']}
         print(f'OK: this is device "{me["device"]}", folders: {", ".join(cols)}')
         cfg = ns.load_config() or {}
@@ -72,7 +75,7 @@ the ii key if this device may use ii, then the first sync and automatic sync.
             _ask_key(cfg)
         print('\nFirst sync...')
         _sync()
-        if input('\nSync automatically every 5 minutes? [Y/n]: ').strip().lower() in ('', 'y', 'yes'):
+        if input('\nAlso sync automatically every 5 minutes? [y/N] (otherwise only when you run p sync): ').strip().lower() in ('y', 'yes'):
             ns.install_task()
             print('Automatic sync is on (scheduled task ' + ns.TASK_NAME + ').')
     except (ns.SyncError, Exception) as e:

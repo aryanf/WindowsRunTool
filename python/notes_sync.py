@@ -29,6 +29,14 @@ import time
 
 import requests
 
+# Use the Windows certificate store (like browsers do), so HTTPS also works behind a
+# company proxy that re-signs traffic with its own root certificate.
+try:
+    import truststore
+    truststore.inject_into_ssl()
+except ImportError:
+    pass
+
 PYTHON_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'wrt-sync')
 CONFIG_FILE = os.path.join(STATE_DIR, 'config.json')
@@ -523,7 +531,10 @@ def sync_all(force=False, quiet=False):
     if not cfg:
         raise SyncError('Not set up yet. Run: p sync setup')
     server = Server(cfg['url'], get_token(cfg))
-    me = server.me()
+    try:
+        me = server.me()
+    except requests.exceptions.SSLError as e:
+        raise SyncError(f'HTTPS certificate not trusted ({e.__class__.__name__}). On a company network: pip install truststore')
     key = get_key(cfg)
     total = {'up': 0, 'down': 0, 'deleted_remote': 0, 'deleted_local': 0, 'conflicts': 0, 'errors': 0}
     conflicts, skipped = [], []
