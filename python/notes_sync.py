@@ -1,5 +1,5 @@
 '''
-Two-way sync of the private folders python/i, python/l and python/ii with a
+Two-way sync of the private folders python/i, python/l, python/ii and python/cp with a
 notes server (Family Vault notes API, see its NOTES.md for the API and formats).
 
 - i and l are plain. ii is encrypted on this laptop before upload (AES-256-GCM,
@@ -40,7 +40,7 @@ DEFAULT_URL = 'https://family.aryan.fi'
 API = '/api/notes/v1'
 
 # collection -> local folder (all under python/)
-FOLDERS = {'i': 'i', 'l': 'l', 'ii': 'ii'}
+FOLDERS = {'i': 'i', 'l': 'l', 'ii': 'ii', 'cp': 'cp'}
 SKIP_DIRS = {'__pycache__', '.stfolder', '.stversions', '.git'}
 SKIP_FILES = {'.stignore', 'desktop.ini', 'thumbs.db'}
 SKIP_PREFIXES = ('~syncthing~', '.syncthing.', '~$')
@@ -165,6 +165,18 @@ class Cipher:
         nonce = os.urandom(12)
         return MAGIC + nonce + self._aes.encrypt(nonce, plain, self._aad(note_id))
 
+    def seal_meta(self, note_id: str, path: str, size: int, mtime_ms: int) -> str:
+        '''Small label for listings (X-Note-Meta): base64url(nonce | GCM(json{path,size,mtime}, aad=FVN1meta|col|id)).'''
+        nonce = os.urandom(12)
+        body = json.dumps({'path': path, 'size': size, 'mtime': mtime_ms}, ensure_ascii=False).encode('utf-8')
+        sealed = nonce + self._aes.encrypt(nonce, body, b'FVN1meta' + self.col.encode() + note_id.encode())
+        return base64.urlsafe_b64encode(sealed).decode().rstrip('=')
+
+    def open_meta(self, note_id: str, meta: str):
+        raw = base64.urlsafe_b64decode(meta + '=' * (-len(meta) % 4))
+        body = self._aes.decrypt(raw[:12], raw[12:], b'FVN1meta' + self.col.encode() + note_id.encode())
+        return json.loads(body.decode('utf-8'))
+
     def open(self, note_id: str, blob: bytes):
         if blob[:4] != MAGIC or len(blob) < 4 + 12 + 16:
             raise SyncError(f'{self.col}/{note_id}: not an encrypted note')
@@ -216,10 +228,12 @@ class Server:
         r = self._check(self.s.get(f'{self.base}/{col}/{note_id}', timeout=(15, 600)))
         return r.content, int(r.headers['X-Version'])
 
-    def put(self, col, note_id, blob, base):
-        r = self.s.put(f'{self.base}/{col}/{note_id}', data=blob, timeout=(15, 900), headers={
-            'If-Match': str(base), 'Content-Type': 'application/octet-stream',
-            'X-Content-SHA256': hashlib.sha256(blob).hexdigest()})
+    def put(self, col, note_id, blob, base, meta=None):
+        headers = {'If-Match': str(base), 'Content-Type': 'application/octet-stream',
+                   'X-Content-SHA256': hashlib.sha256(blob).hexdigest()}
+        if meta:
+            headers['X-Note-Meta'] = meta
+        r = self.s.put(f'{self.base}/{col}/{note_id}', data=blob, timeout=(15, 900), headers=headers)
         if r.status_code == 409:
             return None, r.json()
         return self._check(r).json(), None
@@ -341,8 +355,10 @@ class CollectionSync:
         return self.plain.path_of(note_id), None, blob
 
     # -- actions --
-    def remember(self, note_id, rel, version, sha, size, mtime_ns):
+    def remember(self, note_id, rel, version, sha, size, mtime_ns, meta=True):
         self.files[note_id] = {'path': rel, 'version': version, 'sha': sha, 'size': size, 'mtime': mtime_ns}
+        if self.enc and meta:
+            self.files[note_id]['m'] = 1  # the server has the encrypted label for this version
         self.save_state()
 
     def upload(self, note_id, rel, base):
@@ -351,7 +367,8 @@ class CollectionSync:
             content = fh.read()
         st = os.stat(full)
         sha = hashlib.sha256(content).hexdigest()
-        res, conflict = self.server.put(self.col, note_id, self.seal(note_id, rel, content, st.st_mtime_ns), base)
+        meta = self.enc.seal_meta(note_id, rel, len(content), st.st_mtime_ns // 1_000_000) if self.enc else None
+        res, conflict = self.server.put(self.col, note_id, self.seal(note_id, rel, content, st.st_mtime_ns), base, meta)
         if conflict:
             return self.both_changed(note_id, rel, sha, conflict)
         self.remember(note_id, rel, res['version'], sha, st.st_size, st.st_mtime_ns)
@@ -441,9 +458,25 @@ class CollectionSync:
                 log(f'  error {self.col}/{(l or [None])[0] or nid}: {e}')
                 self.errors += 1
 
+        if self.enc and not self.errors:
+            self.backfill_meta(local)
         if not self.errors:
             self.state['seq'] = changes['seq']
         self.save_state(force=True)
+
+    def backfill_meta(self, local):
+        '''Notes uploaded before labels existed: upload them once more, now with the label.'''
+        todo = [nid for nid, st in self.files.items() if not st.get('m') and nid in local]
+        if todo:
+            log(f'  {self.col}: adding encrypted labels to {len(todo)} notes', quiet=True)
+        for nid in todo:
+            try:
+                self.upload(nid, self.files[nid]['path'], self.files[nid]['version'])
+                self.counts['up'] -= 1  # not a change of content
+            except (SyncError, OSError, requests.RequestException) as e:
+                log(f'  error {self.col}: label for {self.files[nid]["path"]}: {e}')
+                self.errors += 1
+                return
 
     def local_changed(self, nid, st, l):
         '''-> (changed, sha) for an existing local file.'''
